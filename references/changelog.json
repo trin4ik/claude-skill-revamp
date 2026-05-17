@@ -1,0 +1,74 @@
+[
+  {
+    "date": "2026-05-17T19:50:00+03:00",
+    "author": "trin",
+    "type": "add",
+    "summary": "skill создан",
+    "original": "давай сначала создадим скилл да, я его проверю, а уже на его основе прогоним наши скиллы",
+    "context": "После обсуждения процесса refactor'а скиллов (cross-refs аудит, overlap, split, бюджеты в токенах, gotchas+changelog convention) user решил создать skill-revamp сразу как recursive проверку рамки. Первый use case — prod-rollback. Friction на нём → fix в skill-revamp + запись в changelog.",
+    "files_touched": ["SKILL.md", "references/budgets.md", "references/changelog.md", "references/changelog.json", "references/gotchas.md", "scripts/measure.py", "templates/skill-meta/gotchas.md.tmpl", "templates/skill-meta/changelog.md.tmpl", "templates/skill-meta/changelog.json.tmpl"]
+  },
+  {
+    "date": "2026-05-17T20:10:00+03:00",
+    "author": "trin",
+    "type": "refactor",
+    "summary": "первая dogfood итерация — сжата description, переход на uv inline script, workflow без половинок шагов, добавлен step 11 (summary)",
+    "original": "мне кажется в skill-revamp длинноватый description, не находишь? ... Главный workflow давай сделаем по шагам, без половинок. и добавим в конце шаг c summary. ... gotchas.md уже заполнен. как пример -- отлично, я понял, но давай убирать",
+    "context": "Применили skill-revamp к самому себе. Изменения: (1) description 134→98 токенов (под cap 100); (2) workflow перенумерован 0/0.5 → 1-11 (целые шаги), добавлен step 11 'Summary' с scripts/summary.py; (3) gotchas.md очищен от Wave 2 entries (они были про Claude Code harness, не про skill-revamp — в backlog решить куда положить); (4) scripts/measure.py переведён на PEP 723 inline metadata + uv run --script shebang (вместо setup.sh + requirements.txt — pip упал на Mac brew PEP 668); (5) добавлен scripts/summary.py для step 11.",
+    "files_touched": ["SKILL.md", "references/gotchas.md", "references/changelog.json", "scripts/measure.py", "scripts/summary.py"]
+  },
+  {
+    "date": "2026-05-17T20:42:00+03:00",
+    "author": "trin",
+    "type": "fix",
+    "summary": "fix description-parsing regex (multiline YAML с пустыми строками внутри); переименование metrics → revamp-metrics; добавлен gotcha + inline measure note в step 6",
+    "original": "директория metrics в скиллах слишком общая. давай обновим, сделаем её revamp-metrics, чтобы не пересечься с другими скиллами. и ещё заметил, как-то неверно насчитан formatter_description. в старой версии он большой и многострочный, а ты пишешь 104 токена. это явно не так. проверь, скорее всего ошибка в скрипте подсчёта.",
+    "context": "User обнаружил два бага после первого прогона на prod-rollback: (1) measure.py regex для multiline block scalar обрывался на пустых строках внутри description — undercount в ~4.5x (467 токенов считалось как 104); (2) директория metrics/ слишком generic — может конфликтнуть с другими скиллами которые тоже захотят metrics. Изменения: (1) regex `[ \\t]+.*\\n?` → `[ \\t]+.*\\n|[ \\t]*\\n` (захватывает empty lines внутри блока); (2) rename metrics → revamp-metrics в measure.py + summary.py + existing dirs; (3) добавил в step 6 правило 'измерять inline после каждого edit' (lesson из prod-rollback dogfood — описание раздулось 104→139 на первой попытке и потребовало второй итерации); (4) убрана упоминание setup.sh и Anthropic SDK из Tools table.",
+    "files_touched": ["SKILL.md", "scripts/measure.py", "scripts/summary.py", "references/changelog.json"]
+  },
+  {
+    "date": "2026-05-17T21:35:00+03:00",
+    "author": "trin",
+    "type": "add",
+    "summary": "правило 6 'Scripts / templates вместо prose' — lesson из refactor contributing v2",
+    "original": "а наш основной revamp может обновим про скрипты и вот это всё? мол если в скилле много команд -- ну оберни в script, но только если его описание будет не больше, чем команды.",
+    "context": "Empirical lesson из 2-х рефакторов (contributing v2 + prod-rollback rollback-via-api.sh): повторяющиеся последовательности команд хороши как scripts (sync-check.sh: 1612→705 -56%; open-mr.sh: 4755→2168 -54%). Но user предупредил: 'не делать script ради script'. Test добавлен в правило — cost(usage doc) < cost(inline commands) → script. Иначе prose. Аналогично для templates (structured boilerplate как commit-examples.md).",
+    "files_touched": ["SKILL.md", "references/changelog.json"]
+  },
+  {
+    "date": "2026-05-17T22:07:00+03:00",
+    "author": "trin",
+    "type": "fix",
+    "summary": "scripts/measure.py: recursive glob для references/ (subdirs тоже считаются)",
+    "original": "(найдено при refactor monorepo-ci: pipeline-*.md перемещены в references/pipelines/ subdir, measure показал total искусственно меньше т.к. iterdir() только top-level)",
+    "context": "Bug: `for ref_file in sorted(refs_dir.iterdir())` смотрел только top-level. Fix: `refs_dir.rglob('*')` + key = relative path (`pipelines/go-gate.md`). Это будет нужно для любого скилла с organized subdirs в references/.",
+    "files_touched": ["scripts/measure.py", "references/changelog.json"]
+  },
+  {
+    "date": "2026-05-17T22:10:00+03:00",
+    "author": "trin",
+    "type": "add",
+    "summary": "gotcha 'Refactor не улучшает trigger rate, только не ломает его' — empirical из 3 рефакторов",
+    "original": "Eval monorepo-ci: 13/19 → 13/19 (zero Δ). prod-rollback: 19/20 после. contributing: 13→16/20 (+15%, частично за счёт правильного НЕ-trigger emergency push). Pattern: refactor целит в structure/size/clarity, trigger optimization — отдельная задача.",
+    "context": "После 3 рефакторов (prod-rollback, contributing, monorepo-ci) видно что pass rate eval до и после refactor сравним. Refactor (split, sжатие, scripts, templates) — это structural improvement, не triggering. Persistent failures (compound queries в contributing, direct file edits в monorepo-ci) — limit of model heuristics, requires description tuning через iteration loop (skill-creator/run_loop.py), не refactor.",
+    "files_touched": ["references/gotchas.md", "references/changelog.json"]
+  },
+  {
+    "date": "2026-05-17T22:15:00+03:00",
+    "author": "trin",
+    "type": "add",
+    "summary": "правило 7 уточнено: troubleshooting = gotchas (один формат)",
+    "original": "давай Troubleshooting перенесём в gothas.md. по сути это он и есть",
+    "context": "При refactor monorepo-local-dev: создали отдельный troubleshooting.md (~545 toks) с тем же форматом симптом→fix что и gotchas.md (была пустая template). User указал — это дубль convention. Merged content в gotchas.md (теперь 10 entries). Lesson: новые скиллы не нужно создавать troubleshooting.md как отдельную сущность — known issues / типичные ошибки идут прямо в gotchas.md.",
+    "files_touched": ["SKILL.md", "references/changelog.json"]
+  },
+  {
+    "date": "2026-05-18T00:40:00+03:00",
+    "author": "trin",
+    "type": "add",
+    "summary": "docker-eval: 3-уровневая изоляция (L1/L2/L3), per-query метрики (cost+tokens+duration), markdown REPORT.md, документация",
+    "original": "ок, я признаю, что мой ручной description -- не лучшее решение. ... надо так же сохранять вообще все метрики. типа сколько времени ушло на какой тест, сколько токенов ушло и так далее. ... давай это всё обновим, обнови description исходя из текущего результата и можешь запускать тест снова",
+    "context": "Прошлый eval baseline (run_baseline.py) запускался в той же среде где и хост (cwd=primary, всё global видно). Это покрывало 'реальную' картину, но мешало attribution: не понятно, почему скилл не triggers — слаба ли description, перехватил ли sibling, помогает ли global CLAUDE.md. Также cwd хардкодился в /Users/trin/develop/ats24-mono (primary), а скилл часто живёт в worktree — все недавние eval'ы тестировали primary версию скилла (старую Wave 2d), не worktree (нашу scope-cleaned). Реальное содержание правок не оценивалось. Решение: Docker-based runner с 3 уровнями mount-strategy: L1=один скилл (intrinsic), L2=+global (~/.claude/skills + CLAUDE.md), L3=+project siblings. Параллельные контейнеры (3 docker run сразу), shared OAuth token. Конфиг ($SKILL_REVAMP/config.json): oauth_token + daemon_home (для remote docker daemon с другим $HOME path layout). Per-query метрики из stream-json result event: input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, duration_ms, num_turns, total_cost_usd. Aggregated per-level summary + grand total в bash output. Auto-generation markdown REPORT.md (scripts/docker-eval/eval-report.py) с per-query таблицей по всем уровням + failures highlight. Validated на monorepo-local-dev: L1=20/22, L2=16/22, L3=16/22; cost ~$8 за полный 3-level прогон с runs=2. Обнаруженные грабли (зафиксированы в gotchas.md): geo-block claude API в YC RU, bash 3.2 без mapfile, mac не имеет native Docker (OrbStack/Colima), timeout 120s мал для L2/L3 (поднят до 180), anti-scope строка в description критична для L1, L2/L3 positives drop = global перехват = expected (не регрессия скилла).",
+    "files_touched": ["SKILL.md", "scripts/docker-eval/Dockerfile (new)", "scripts/docker-eval/runner.py (new)", "scripts/docker-eval/eval.sh (new)", "scripts/docker-eval/eval-report.py (new)", "references/docker-eval.md (new)", "references/gotchas.md", "references/changelog.json", ".gitignore (new)", "config.json (gitignored, contains oauth_token)"]
+  }
+]

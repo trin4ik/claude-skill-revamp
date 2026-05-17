@@ -1,0 +1,29 @@
+# Changelog convention
+
+История изменений скилла. **Источник правды — `changelog.json`**. Этот файл — инструкция.
+
+## Когда добавлять запись
+
+- User корректирует подход / decides / жалуется
+- Bug fix в скилле
+- Новый шаг / правило / section
+- Format change (schema, structure)
+- Split / merge скилла
+
+Тривиальные правки (typo, форматирование) — без записи.
+
+## Формат записи
+
+См. [skill-revamp/references/changelog.md](../../skill-revamp/references/changelog.md) для полного описания. TL;DR:
+
+```json
+{
+  "date": "ISO datetime with TZ",
+  "author": "git user.name",
+  "type": "refactor|fix|add|remove|split|merge",
+  "summary": "one-line",
+  "original": "verbatim user prompt или внутренний trigger",
+  "context": "что произошло, какое решение",
+  "files_touched": ["relative/paths"]
+}
+```
