@@ -75,6 +75,23 @@ while IFS= read -r line; do arr+=("$line"); done < <(cmd)
 
 ---
 
+## CLAUDE.md auto-loaded harness'ом, не через Read tool — наш счётчик undercount'ит
+
+**Контекст:** в `runner.py` поле `claude_md_reads_run_count` считает только explicit `Read` tool-calls по путям `CLAUDE.md` / `AGENTS.md`. В первых прогонах docker-eval (contributing, backlog) видели `claude_md_reads_run_count = 0` во всех уровнях и сделали ложный вывод: «CLAUDE.md не влияет на eval».
+
+**Что делать:** трактовать `claude_md_reads_run_count` как «эксплицитные read'ы», не как «загружен ли CLAUDE.md». Для proxy реального влияния — смотреть на дельту `total_input_tokens` между L1 (без mount'ов) и L2/L3/L4 (с mount'ом). Если L2 input выше L1 на N токенов — это и есть CLAUDE.md + skill registry overhead.
+
+**Почему:** эмпирически проверено docker'ом с минимальным fixture: `CLAUDE.md` с инструкцией → `claude -p "ping"` вернул ожидаемый маркер. Значит CLAUDE.md грузится **harness'ом автоматически** в system prompt, **не через Read tool**.
+
+Ключевые находки того теста:
+- Только `CLAUDE.md` (без AGENTS.md): **auto-loaded** ✅
+- Только `AGENTS.md` (без CLAUDE.md): **НЕ auto-loaded** ❌ — Claude Code (v2.1.143) не знает про AGENTS.md сам по себе.
+- `CLAUDE.md` с `@AGENTS.md` import: **auto-loaded** ✅ через import.
+
+Implication для конвенции **AGENTS.md primary**: stub `CLAUDE.md` с `@AGENTS.md` — **обязателен**. Без него AGENTS.md игнорируется CLI. (В шаблоне skill `monorepo-new-project` это уже учтено.)
+
+---
+
 ## Шаблон новой записи
 
 ```markdown

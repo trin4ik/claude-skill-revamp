@@ -19,6 +19,7 @@ Output:
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,7 +29,21 @@ from pathlib import Path
 DEBUG = os.environ.get("DEBUG") == "1"
 
 
-def detect_trigger(stream_text: str, skill_name: str) -> bool:
+SKILL_DIR_RE = re.compile(r"/skills/([^/]+)/")
+
+
+def extract_usage(stream_text: str) -> dict:
+    """Parse all tool calls from stream-json. Returns dict with:
+    - skills_invoked: list of skill names from Skill tool calls (in order)
+    - skill_reads: list of skill names from Read on /skills/<name>/SKILL.md
+    - claude_md_reads: list of paths to CLAUDE.md / AGENTS.md files Read
+    - tool_calls: {tool_name: count} for all tool_use events
+    """
+    skills_invoked: list[str] = []
+    skill_reads: list[str] = []
+    claude_md_reads: list[str] = []
+    tool_calls: dict[str, int] = {}
+
     for line in stream_text.splitlines():
         if not line.strip():
             continue
@@ -43,13 +58,31 @@ def detect_trigger(stream_text: str, skill_name: str) -> bool:
                 continue
             tool_name = content.get("name", "")
             tool_input = content.get("input", {})
-            if tool_name == "Skill" and tool_input.get("skill", "") == skill_name:
-                return True
-            if tool_name == "Read":
+            tool_calls[tool_name] = tool_calls.get(tool_name, 0) + 1
+
+            if tool_name == "Skill":
+                s = tool_input.get("skill", "")
+                if s:
+                    skills_invoked.append(s)
+            elif tool_name == "Read":
                 fp = tool_input.get("file_path", "")
-                if f"/skills/{skill_name}/" in fp:
-                    return True
-    return False
+                m = SKILL_DIR_RE.search(fp)
+                if m and fp.endswith("SKILL.md"):
+                    skill_reads.append(m.group(1))
+                elif fp.endswith(("CLAUDE.md", "AGENTS.md")):
+                    claude_md_reads.append(fp)
+
+    return {
+        "skills_invoked": skills_invoked,
+        "skill_reads": skill_reads,
+        "claude_md_reads": claude_md_reads,
+        "tool_calls": tool_calls,
+    }
+
+
+def detect_trigger_from_usage(usage: dict, skill_name: str) -> bool:
+    """Trigger = target skill invoked via Skill tool OR read via Read on its SKILL.md."""
+    return skill_name in usage["skills_invoked"] or skill_name in usage["skill_reads"]
 
 
 def parse_metrics(stream_text: str) -> dict | None:
@@ -82,7 +115,7 @@ def parse_metrics(stream_text: str) -> dict | None:
 
 
 def run_query(query: str, skill_name: str, model: str, timeout: int, idx: int = 0) -> dict:
-    """Return {'triggered': bool, 'returncode': int, 'wall_sec': float, 'metrics': dict|None}."""
+    """Return {'triggered', 'returncode', 'wall_sec', 'metrics', 'usage'}."""
     cmd = [
         "claude", "-p", query,
         "--output-format", "stream-json",
@@ -95,6 +128,7 @@ def run_query(query: str, skill_name: str, model: str, timeout: int, idx: int = 
     triggered = False
     returncode = -1
     metrics = None
+    usage = {"skills_invoked": [], "skill_reads": [], "claude_md_reads": [], "tool_calls": {}}
     stdout = ""
     stderr = ""
     try:
@@ -107,7 +141,8 @@ def run_query(query: str, skill_name: str, model: str, timeout: int, idx: int = 
         if proc.returncode != 0:
             print(f"  ! [exit {proc.returncode}] q{idx}: {query[:60]}", file=sys.stderr)
             print(f"    stderr: {proc.stderr.strip()[:300]}", file=sys.stderr)
-        triggered = detect_trigger(proc.stdout, skill_name)
+        usage = extract_usage(proc.stdout)
+        triggered = detect_trigger_from_usage(usage, skill_name)
         metrics = parse_metrics(proc.stdout)
     except subprocess.TimeoutExpired:
         print(f"  ! [timeout {timeout}s] q{idx}: {query[:60]}", file=sys.stderr)
@@ -122,7 +157,8 @@ def run_query(query: str, skill_name: str, model: str, timeout: int, idx: int = 
         (dump / f"q{idx:03d}_stderr.txt").write_text(stderr)
         (dump / f"q{idx:03d}_meta.txt").write_text(
             f"query: {query}\nreturncode: {returncode}\nwall_sec: {wall_sec}\n"
-            f"triggered: {triggered}\nmetrics: {json.dumps(metrics, indent=2)}\n"
+            f"triggered: {triggered}\nusage: {json.dumps(usage, indent=2, ensure_ascii=False)}\n"
+            f"metrics: {json.dumps(metrics, indent=2)}\n"
         )
 
     return {
@@ -130,6 +166,7 @@ def run_query(query: str, skill_name: str, model: str, timeout: int, idx: int = 
         "returncode": returncode,
         "wall_sec": wall_sec,
         "metrics": metrics,
+        "usage": usage,
     }
 
 
@@ -170,6 +207,41 @@ def aggregate_metrics(per_run: list[dict]) -> dict:
         "total_duration_api_ms": s("duration_api_ms"),
         "total_duration_ms": s("duration_ms"),
         "avg_num_turns": round(sum(m.get("num_turns") or 0 for m in valid) / len(valid), 2),
+    }
+
+
+def aggregate_usage(per_run: list[dict], target_skill: str) -> dict:
+    """Aggregate tool/skill usage across runs.
+    Returns:
+    - tool_calls: {tool: total_count}
+    - skills_used: {skill: count_of_runs_invoked_or_read}  (per-run unique)
+    - claude_md_used: bool (any run Read CLAUDE.md/AGENTS.md)
+    - competitors: {skill: count} — other skills invoked WHEN target not invoked
+    """
+    tool_totals: dict[str, int] = {}
+    skill_counts: dict[str, int] = {}
+    claude_md_used_count = 0
+    competitor_counts: dict[str, int] = {}
+
+    for r in per_run:
+        u = r.get("usage") or {}
+        for t, n in (u.get("tool_calls") or {}).items():
+            tool_totals[t] = tool_totals.get(t, 0) + n
+        skills_in_run = set(u.get("skills_invoked", [])) | set(u.get("skill_reads", []))
+        for s in skills_in_run:
+            skill_counts[s] = skill_counts.get(s, 0) + 1
+        if u.get("claude_md_reads"):
+            claude_md_used_count += 1
+        # Competitors: skills invoked when target was NOT among them
+        if target_skill not in skills_in_run and skills_in_run:
+            for s in skills_in_run:
+                competitor_counts[s] = competitor_counts.get(s, 0) + 1
+
+    return {
+        "tool_calls_total": tool_totals,
+        "skills_used": skill_counts,
+        "claude_md_reads_run_count": claude_md_used_count,
+        "competitors_when_target_missed": competitor_counts,
     }
 
 
@@ -246,6 +318,7 @@ def main():
             "pass": passed,
             "per_run": run_list,
             "agg": aggregate_metrics(run_list),
+            "usage_agg": aggregate_usage(run_list, skill_name),
         })
     results.sort(key=lambda r: order.get(r["query"], 999))
 
@@ -254,9 +327,9 @@ def main():
     pos = [r for r in results if r["should_trigger"]]
     neg = [r for r in results if not r["should_trigger"]]
 
-    overall_metrics = aggregate_metrics(
-        [run for r in results for run in r["per_run"]]
-    )
+    all_runs = [run for r in results for run in r["per_run"]]
+    overall_metrics = aggregate_metrics(all_runs)
+    overall_usage = aggregate_usage(all_runs, skill_name)
 
     output = {
         "skill_name": skill_name,
@@ -270,6 +343,7 @@ def main():
             "positives": {"total": len(pos), "passed": sum(1 for r in pos if r["pass"])},
             "negatives": {"total": len(neg), "passed": sum(1 for r in neg if r["pass"])},
             "metrics": overall_metrics,
+            "usage": overall_usage,
         },
         "results": results,
     }

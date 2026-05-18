@@ -10,6 +10,8 @@
 #   L1 — only the target skill (clean /root/.claude, no project AGENTS.md/CLAUDE.md)
 #   L2 — L1 + global ~/.claude/skills/ + ~/.claude/CLAUDE.md (resolves symlinks)
 #   L3 — L2 + project .claude/skills/ (siblings) + project AGENTS.md + CLAUDE.md
+#   L4 — project только (siblings + AGENTS.md + CLAUDE.md), БЕЗ global —
+#        как у другого разработчика в команде без твоего personal setup
 #
 # Containers run in parallel (one per level). One OAuth token shared across all.
 
@@ -251,6 +253,13 @@ run_level() {
       [[ -f "$PROJECT_DIR/AGENTS.md" ]] && mounts+=(-v "$PROJECT_DIR/AGENTS.md:/workspace/AGENTS.md:ro")
       [[ -f "$PROJECT_DIR/CLAUDE.md" ]] && mounts+=(-v "$PROJECT_DIR/CLAUDE.md:/workspace/CLAUDE.md:ro")
       ;;
+    L4)
+      # project only (siblings + AGENTS.md + CLAUDE.md) — БЕЗ global skills/CLAUDE.md.
+      # Симулирует среду другого разработчика без твоего personal setup.
+      mounts+=(-v "$PROJECT_DIR/.claude/skills:/workspace/.claude/skills:ro")
+      [[ -f "$PROJECT_DIR/AGENTS.md" ]] && mounts+=(-v "$PROJECT_DIR/AGENTS.md:/workspace/AGENTS.md:ro")
+      [[ -f "$PROJECT_DIR/CLAUDE.md" ]] && mounts+=(-v "$PROJECT_DIR/CLAUDE.md:/workspace/CLAUDE.md:ro")
+      ;;
     *)
       echo "Unknown level: $level" >&2
       return 1
@@ -280,12 +289,12 @@ declare -a pids=()
 IFS=',' read -ra LEVEL_ARR <<< "$LEVELS"
 for lvl in "${LEVEL_ARR[@]}"; do
   case "$lvl" in
-    L1|L2|L3)
+    L1|L2|L3|L4)
       run_level "$lvl" &
       pids+=($!)
       ;;
     *)
-      echo "Unknown level: $lvl (use L1, L2, or L3)" >&2
+      echo "Unknown level: $lvl (use L1/L2/L3/L4)" >&2
       exit 1
       ;;
   esac

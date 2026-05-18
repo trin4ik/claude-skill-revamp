@@ -78,33 +78,55 @@ def main():
     out.append("")
 
     # --- Summary table ---
+    # Real total input = non-cached input_tokens + cache_read_input_tokens.
+    # Anthropic SDK separates these — cached read'ы дешёвые, но это всё ещё
+    # content который реально загружен в context. Без них Δ скрывает CLAUDE.md.
+    def real_input(metrics):
+        return (metrics.get("total_input_tokens", 0) or 0) \
+             + (metrics.get("total_cache_read_tokens", 0) or 0)
+
     out.append("## Summary")
     out.append("")
-    out.append("| Lvl | Pass | Pos | Neg | Time | Tokens (in+out)         | Cost |")
-    out.append("|---|---:|---:|---:|---:|---:|---:|")
-    tot_cost = 0.0; tot_in = 0; tot_out = 0; max_time = 0
+    out.append("| Lvl | Pass | Pos | Neg | Time | Input (raw+cached) | Output | Δ real-input vs L1 | Cost |")
+    out.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    tot_cost = 0.0; tot_in_raw = 0; tot_in_cached = 0; tot_out = 0; max_time = 0
+    l1_real = real_input((reports.get("L1", {}).get("summary", {}).get("metrics") or {}))
     for lvl in levels:
         d = reports[lvl]
         s = d["summary"]
         m = s.get("metrics", {})
-        tin = m.get("total_input_tokens", 0) or 0
+        tin_raw = m.get("total_input_tokens", 0) or 0
+        tin_cached = m.get("total_cache_read_tokens", 0) or 0
+        tin_real = tin_raw + tin_cached
         tout = m.get("total_output_tokens", 0) or 0
         cost = m.get("total_cost_usd", 0) or 0
         t = d.get("elapsed_sec", 0)
-        tot_cost += cost; tot_in += tin; tot_out += tout
+        tot_cost += cost; tot_in_raw += tin_raw; tot_in_cached += tin_cached; tot_out += tout
         max_time = max(max_time, t)
+        if lvl == "L1" or l1_real == 0:
+            delta = "—"
+        else:
+            d_abs = tin_real - l1_real
+            sign = "+" if d_abs >= 0 else ""
+            delta = f"{sign}{fmt_int(d_abs)}"
         out.append(
             f'| **{lvl}** | {s["passed"]}/{s["total"]} '
             f'| {s["positives"]["passed"]}/{s["positives"]["total"]} '
             f'| {s["negatives"]["passed"]}/{s["negatives"]["total"]} '
-            f'| {t:.0f}s | {fmt_int(tin)}+{fmt_int(tout)} ({fmt_int(tin+tout)}) '
-            f'| {fmt_cost(cost)} |'
+            f'| {t:.0f}s | {fmt_int(tin_raw)}+{fmt_int(tin_cached)} ({fmt_int(tin_real)}) '
+            f'| {fmt_int(tout)} | {delta} | {fmt_cost(cost)} |'
         )
     out.append(
         f'| **TOTAL** | | | | {max_time:.0f}s | '
-        f'{fmt_int(tot_in)}+{fmt_int(tot_out)} ({fmt_int(tot_in+tot_out)}) | '
-        f'{fmt_cost(tot_cost)} |'
+        f'{fmt_int(tot_in_raw)}+{fmt_int(tot_in_cached)} ({fmt_int(tot_in_raw+tot_in_cached)}) | '
+        f'{fmt_int(tot_out)} | | {fmt_cost(tot_cost)} |'
     )
+    out.append("")
+    out.append("- **Input (raw+cached)** = `input_tokens + cache_read_input_tokens` — реальный объём контекста "
+               "(cached дешевле в 10x, но это всё ещё content загруженный в system prompt).")
+    out.append("- **Δ real-input vs L1** — overhead от mount'ов (CLAUDE.md, global skills, project siblings, AGENTS.md). "
+               "Claude Code harness инжектит CLAUDE.md автоматически в system prompt, не через Read tool — "
+               "видно через эту дельту, не через `claude_md_reads_run_count`.")
     out.append("")
 
     # --- Per-query table ---
@@ -147,6 +169,43 @@ def main():
             expected = next((it["should_trigger"] for it in eval_set if it["query"] == q), None)
             should = "trigger" if expected else "NOT trigger"
             out.append(f"- **{q}** (should {should}) — " + ", ".join(statuses))
+        out.append("")
+
+    # --- Tool & skill usage (per level) ---
+    out.append("## Tool & skill usage (per level)")
+    out.append("")
+    out.append("Что реально срабатывало в каждом уровне — какие скиллы invoked, "
+               "какие tool calls, читался ли global CLAUDE.md. Помогает понять "
+               "кто конкурирует за trigger и нужны ли соседние скиллы.")
+    out.append("")
+    for lvl in levels:
+        d = reports[lvl]
+        u = d.get("summary", {}).get("usage", {})
+        if not u:
+            continue
+        out.append(f"### {lvl}")
+        out.append("")
+        # Tool calls breakdown
+        tc = u.get("tool_calls_total") or {}
+        if tc:
+            tc_str = ", ".join(f"`{t}`×{n}" for t, n in sorted(tc.items(), key=lambda x: -x[1]))
+            out.append(f"- **Tool calls:** {tc_str}")
+        # Skills used (target + competitors)
+        skills = u.get("skills_used") or {}
+        if skills:
+            target_count = skills.get(skill_name, 0)
+            others = {k: v for k, v in skills.items() if k != skill_name}
+            others_str = ", ".join(f"`{k}`×{v}" for k, v in sorted(others.items(), key=lambda x: -x[1])) if others else "_никого_"
+            out.append(f"- **Target skill `{skill_name}`** invoked/read в **{target_count}** runs.")
+            out.append(f"- **Other skills** invoked: {others_str}")
+        # CLAUDE.md / AGENTS.md reads
+        cmd_reads = u.get("claude_md_reads_run_count", 0)
+        out.append(f"- **CLAUDE.md/AGENTS.md** прочитан в **{cmd_reads}** runs.")
+        # Competitors when target missed
+        comp = u.get("competitors_when_target_missed") or {}
+        if comp:
+            comp_str = ", ".join(f"`{k}`×{v}" for k, v in sorted(comp.items(), key=lambda x: -x[1]))
+            out.append(f"- **Competitors when target missed:** {comp_str}")
         out.append("")
 
     # --- Notes slot ---
